@@ -1,4 +1,4 @@
-const CACHE_NAME = 'speednotify-web-viewer-v2';
+const CACHE_NAME = 'speednotify-web-viewer-v4';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
