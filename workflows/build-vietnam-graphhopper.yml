@@ -1,0 +1,126 @@
+name: Build Vietnam GraphHopper CH Graph
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-graph:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Download vietnam-latest.osm.pbf from Geofabrik
+        run: |
+          mkdir -p work/src/main/java
+          curl -fL --retry 5 --retry-delay 3 \
+            -o work/vietnam-latest.osm.pbf \
+            "https://download.geofabrik.de/asia/vietnam-latest.osm.pbf"
+          ls -lh work/vietnam-latest.osm.pbf
+
+      - name: Create self-contained GraphHopper 5.3 builder
+        run: |
+          cat <<'EOF' > work/pom.xml
+          <project xmlns="http://maven.apache.org/POM/4.0.0">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>com.speednotify</groupId>
+            <artifactId>gh-builder</artifactId>
+            <version>1.0</version>
+            <properties>
+              <maven.compiler.source>17</maven.compiler.source>
+              <maven.compiler.target>17</maven.compiler.target>
+            </properties>
+            <dependencies>
+              <dependency>
+                <groupId>com.graphhopper</groupId>
+                <artifactId>graphhopper-core</artifactId>
+                <version>5.3</version>
+              </dependency>
+              <dependency>
+                <groupId>org.slf4j</groupId>
+                <artifactId>slf4j-simple</artifactId>
+                <version>1.7.36</version>
+              </dependency>
+            </dependencies>
+          </project>
+          EOF
+
+          cat <<'EOF' > work/src/main/java/BuildVietnamGraphMain.java
+          import com.graphhopper.GraphHopper;
+          import com.graphhopper.GraphHopperConfig;
+          import com.graphhopper.config.CHProfile;
+          import com.graphhopper.config.Profile;
+          import java.io.*;
+          import java.nio.file.*;
+          import java.util.*;
+          import java.util.zip.*;
+
+          public class BuildVietnamGraphMain {
+              public static void main(String[] args) throws Exception {
+                  File pbf = new File(args[0]);
+                  File outDir = new File(args[1]);
+                  File outZip = new File(args[2]);
+                  outDir.mkdirs();
+
+                  GraphHopperConfig config = new GraphHopperConfig();
+                  config.putObject("datareader.file", pbf.getAbsolutePath());
+                  config.putObject("graph.location", outDir.getAbsolutePath());
+                  config.putObject("graph.dataaccess.default_type", "RAM_STORE");
+                  config.putObject("graph.flag_encoders", "car,motorcycle,foot");
+                  config.putObject("prepare.min_network_size", 200);
+                  config.setProfiles(Arrays.asList(
+                      new Profile("car").setVehicle("car").setWeighting("fastest").setTurnCosts(false),
+                      new Profile("motorcycle").setVehicle("motorcycle").setWeighting("fastest").setTurnCosts(false),
+                      new Profile("foot").setVehicle("foot").setWeighting("fastest").setTurnCosts(false)
+                  ));
+                  config.setCHProfiles(Arrays.asList(
+                      new CHProfile("car"),
+                      new CHProfile("motorcycle"),
+                      new CHProfile("foot")
+                  ));
+
+                  GraphHopper hopper = new GraphHopper();
+                  hopper.init(config);
+                  hopper.importOrLoad();
+                  hopper.close();
+
+                  Path root = outDir.toPath();
+                  try (ZipOutputStream zos = new ZipOutputStream(new BufferedOutputStream(new FileOutputStream(outZip)))) {
+                      byte[] buf = new byte[64 * 1024];
+                      Files.walk(root).filter(Files::isRegularFile).forEach(p -> {
+                          String rel = root.relativize(p).toString().replace('\\', '/');
+                          try {
+                              zos.putNextEntry(new ZipEntry("graphhopper_vn/" + rel));
+                              try (InputStream in = Files.newInputStream(p)) {
+                                  int n;
+                                  while ((n = in.read(buf)) > 0) zos.write(buf, 0, n);
+                              }
+                              zos.closeEntry();
+                          } catch (IOException e) { throw new RuntimeException(e); }
+                      });
+                  }
+              }
+          }
+          EOF
+
+      - name: Build GraphHopper 5.3 CH graph (car, motorcycle, foot)
+        run: |
+          cd work
+          MAVEN_OPTS="-Xmx6g -Xms1g" mvn -q compile exec:java \
+            -Dexec.mainClass="BuildVietnamGraphMain" \
+            -Dexec.args="vietnam-latest.osm.pbf graphhopper_vn vietnam_gh_graph.zip"
+          ls -lh vietnam_gh_graph.zip
+
+      - name: Upload vietnam_gh_graph.zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vietnam_gh_graph
+          path: work/vietnam_gh_graph.zip
+          retention-days: 30
+          compression-level: 0
