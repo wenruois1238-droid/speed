@@ -1,0 +1,44 @@
+name: Build Vietnam GraphHopper CH Graph
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-graph:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Download vietnam-latest.osm.pbf from Geofabrik
+        run: |
+          mkdir -p build/graphhopper_prebuild
+          curl -fL --retry 5 --retry-delay 3 \
+            -o build/graphhopper_prebuild/vietnam-latest.osm.pbf \
+            "https://download.geofabrik.de/asia/vietnam-latest.osm.pbf"
+          ls -lh build/graphhopper_prebuild/vietnam-latest.osm.pbf
+
+      - name: Build GraphHopper 5.3 CH graph (car, motorcycle, foot)
+        run: |
+          chmod +x gradlew
+          ./gradlew :graphhopper-builder:run --no-daemon \
+            --args="build/graphhopper_prebuild/vietnam-latest.osm.pbf build/graphhopper_prebuild/graphhopper_vn build/graphhopper_prebuild/vietnam_gh_graph.zip"
+          ls -lh build/graphhopper_prebuild/vietnam_gh_graph.zip
+
+      - name: Upload vietnam_gh_graph.zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vietnam_gh_graph
+          path: build/graphhopper_prebuild/vietnam_gh_graph.zip
+          retention-days: 30
+          compression-level: 0
